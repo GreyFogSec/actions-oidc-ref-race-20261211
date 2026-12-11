@@ -47,6 +47,10 @@ jobs:
               "ref": claims.get("ref"),
               "ref_protected": claims.get("ref_protected"),
               "repository": claims.get("repository"),
+              "repository_visibility": claims.get("repository_visibility"),
+              "repo_property_gfs_trust_tier_20261211": claims.get(
+                  "repo_property_gfs_trust_tier_20261211"
+              ),
               "run_id": claims.get("run_id"),
               "sha": claims.get("sha"),
               "workflow_sha": claims.get("workflow_sha"),
