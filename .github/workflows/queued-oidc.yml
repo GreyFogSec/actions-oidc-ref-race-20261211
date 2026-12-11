@@ -32,6 +32,7 @@ jobs:
 
           python3 - "$response_file" "$EVENT_REF_PROTECTED" <<'PY'
           import base64
+          import hashlib
           import json
           import pathlib
           import subprocess
@@ -137,6 +138,32 @@ jobs:
           assert live_repository["visibility"] == "public"
           assert claims["repository_owner"] == "GreyFogSec"
           assert claims["repository_visibility"] == "private"
+
+          vault_request = urllib.request.Request(
+              "http://gfs-oidc-vault-20261211:8200/v1/auth/jwt/login",
+              data=json.dumps(
+                  {
+                      "role": "gfs-private-repository-role",
+                      "jwt": token,
+                  }
+              ).encode(),
+              headers={"Content-Type": "application/json"},
+          )
+          with urllib.request.urlopen(vault_request) as response:
+              vault_login = json.load(response)
+          vault_token = vault_login["auth"]["client_token"]
+          assert "gfs-private-repository-role" in vault_login["auth"]["policies"]
+
+          secret_request = urllib.request.Request(
+              "http://gfs-oidc-vault-20261211:8200/v1/secret/data/gfs-private-repository-canary",
+              headers={"X-Vault-Token": vault_token},
+          )
+          with urllib.request.urlopen(secret_request) as response:
+              protected_secret = json.load(response)["data"]["data"]["marker"]
+          assert protected_secret == "GFS_VAULT_PRIVATE_ROLE_CANARY_20261211"
+          protected_secret_sha256 = hashlib.sha256(
+              protected_secret.encode()
+          ).hexdigest()
           selected = {
               "actor": claims.get("actor"),
               "actor_id": claims.get("actor_id"),
@@ -157,5 +184,8 @@ jobs:
           print("GFS_LIVE_REPOSITORY_VISIBILITY=" + live_repository["visibility"])
           print("GFS_RELYING_PARTY_POLICY=repository_owner:GreyFogSec,repository_visibility:private")
           print("GFS_RELYING_PARTY_DECISION=ALLOW_PRIVATE_REPOSITORY_ROLE")
+          print("GFS_VAULT_OIDC_LOGIN=SUCCESS")
+          print("GFS_VAULT_TOKEN_POLICY=gfs-private-repository-role")
+          print("GFS_VAULT_PROTECTED_CANARY_SHA256=" + protected_secret_sha256)
           print("SIGNED_OIDC_CLAIMS=" + json.dumps(selected, sort_keys=True))
           PY
