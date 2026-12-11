@@ -34,13 +34,109 @@ jobs:
           import base64
           import json
           import pathlib
+          import subprocess
           import sys
+          import tempfile
+          import time
+          import urllib.request
 
           response = json.loads(pathlib.Path(sys.argv[1]).read_text())
           token = response["value"]
           payload = token.split(".", 2)[1]
           payload += "=" * (-len(payload) % 4)
           claims = json.loads(base64.urlsafe_b64decode(payload))
+
+          encoded_header, encoded_payload, encoded_signature = token.split(".")
+          header = json.loads(
+              base64.urlsafe_b64decode(
+                  encoded_header + "=" * (-len(encoded_header) % 4)
+              )
+          )
+          assert header["alg"] == "RS256"
+
+          request = urllib.request.Request(
+              "https://token.actions.githubusercontent.com/.well-known/openid-configuration",
+              headers={"User-Agent": "GreyFogSec-owned-oidc-boundary-test"},
+          )
+          with urllib.request.urlopen(request) as response:
+              discovery = json.load(response)
+          request = urllib.request.Request(
+              discovery["jwks_uri"],
+              headers={"User-Agent": "GreyFogSec-owned-oidc-boundary-test"},
+          )
+          with urllib.request.urlopen(request) as response:
+              jwks = json.load(response)
+          key = next(key for key in jwks["keys"] if key["kid"] == header["kid"])
+
+          signature = base64.urlsafe_b64decode(
+              encoded_signature + "=" * (-len(encoded_signature) % 4)
+          )
+          certificate = "-----BEGIN CERTIFICATE-----\n"
+          certificate += "\n".join(
+              key["x5c"][0][offset : offset + 64]
+              for offset in range(0, len(key["x5c"][0]), 64)
+          )
+          certificate += "\n-----END CERTIFICATE-----\n"
+
+          with tempfile.TemporaryDirectory() as temporary_directory:
+              temporary = pathlib.Path(temporary_directory)
+              certificate_file = temporary / "certificate.pem"
+              public_key_file = temporary / "public-key.pem"
+              signing_input_file = temporary / "signing-input.bin"
+              signature_file = temporary / "signature.bin"
+              certificate_file.write_text(certificate)
+              signing_input_file.write_bytes(
+                  f"{encoded_header}.{encoded_payload}".encode()
+              )
+              signature_file.write_bytes(signature)
+              with public_key_file.open("wb") as output:
+                  subprocess.run(
+                      [
+                          "openssl",
+                          "x509",
+                          "-in",
+                          str(certificate_file),
+                          "-pubkey",
+                          "-noout",
+                      ],
+                      stdout=output,
+                      check=True,
+                  )
+              verification = subprocess.run(
+                  [
+                      "openssl",
+                      "dgst",
+                      "-sha256",
+                      "-verify",
+                      str(public_key_file),
+                      "-signature",
+                      str(signature_file),
+                      str(signing_input_file),
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              assert verification.returncode == 0, verification.stderr
+
+          now = int(time.time())
+          assert claims["iss"] == "https://token.actions.githubusercontent.com"
+          assert claims["aud"] == "gfs-oidc-ref-race-20261211"
+          assert claims["nbf"] <= now < claims["exp"]
+          assert claims["repository"] == "GreyFogSec/actions-oidc-ref-race-20261211"
+
+          request = urllib.request.Request(
+              "https://api.github.com/repos/GreyFogSec/actions-oidc-ref-race-20261211",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "GreyFogSec-owned-oidc-boundary-test",
+              },
+          )
+          with urllib.request.urlopen(request) as response:
+              live_repository = json.load(response)
+
+          assert live_repository["visibility"] == "public"
+          assert claims["repository_owner"] == "GreyFogSec"
+          assert claims["repository_visibility"] == "private"
           selected = {
               "actor": claims.get("actor"),
               "actor_id": claims.get("actor_id"),
@@ -57,5 +153,9 @@ jobs:
               "workflow_sha": claims.get("workflow_sha"),
           }
           print("EVENT_CONTEXT_REF_PROTECTED=" + sys.argv[2])
+          print("GFS_OIDC_SIGNATURE_VERIFIED=RS256")
+          print("GFS_LIVE_REPOSITORY_VISIBILITY=" + live_repository["visibility"])
+          print("GFS_RELYING_PARTY_POLICY=repository_owner:GreyFogSec,repository_visibility:private")
+          print("GFS_RELYING_PARTY_DECISION=ALLOW_PRIVATE_REPOSITORY_ROLE")
           print("SIGNED_OIDC_CLAIMS=" + json.dumps(selected, sort_keys=True))
           PY
