@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - candidate
+      - property-race
 
 permissions:
   id-token: write
