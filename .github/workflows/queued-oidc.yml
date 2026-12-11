@@ -1,0 +1,56 @@
+name: queued-oidc-ref-protection-boundary
+
+on:
+  push:
+    branches:
+      - candidate
+
+permissions:
+  id-token: write
+  contents: none
+
+jobs:
+  inspect-signed-claims:
+    runs-on:
+      - self-hosted
+      - gfs-oidc-race-20261211
+    steps:
+      - name: Decode only non-secret OIDC claims
+        shell: bash
+        env:
+          EVENT_REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          set -euo pipefail
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+
+          curl --fail --silent --show-error \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=gfs-oidc-ref-race-20261211" \
+            > "$response_file"
+
+          python3 - "$response_file" "$EVENT_REF_PROTECTED" <<'PY'
+          import base64
+          import json
+          import pathlib
+          import sys
+
+          response = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          token = response["value"]
+          payload = token.split(".", 2)[1]
+          payload += "=" * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          selected = {
+              "actor": claims.get("actor"),
+              "actor_id": claims.get("actor_id"),
+              "event_name": claims.get("event_name"),
+              "ref": claims.get("ref"),
+              "ref_protected": claims.get("ref_protected"),
+              "repository": claims.get("repository"),
+              "run_id": claims.get("run_id"),
+              "sha": claims.get("sha"),
+              "workflow_sha": claims.get("workflow_sha"),
+          }
+          print("EVENT_CONTEXT_REF_PROTECTED=" + sys.argv[2])
+          print("SIGNED_OIDC_CLAIMS=" + json.dumps(selected, sort_keys=True))
+          PY
